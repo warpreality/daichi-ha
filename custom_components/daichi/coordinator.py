@@ -14,7 +14,7 @@ from homeassistant.exceptions import ConfigEntryAuthFailed
 
 from .api import DaichiApiClient
 from .const import UPDATE_INTERVAL
-from .device_control import verify_control_applied
+from .device_control import normalize_device_functions, verify_control_applied
 from .exceptions import CannotConnect, InvalidAuth
 
 _LOGGER = logging.getLogger(__name__)
@@ -43,6 +43,7 @@ class DaichiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             daichi_api=entry.data.get("daichi_api"),
             session=async_get_clientsession(hass),
         )
+        self._device_function_ids: dict[str, dict[int, int]] = {}
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Fetch data from Daichi API."""
@@ -54,12 +55,14 @@ class DaichiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
             if not devices:
                 _LOGGER.warning("No devices found in Daichi account")
+                self._device_function_ids = {}
                 return {}
 
             device_ids = [d["id"] for d in devices if d.get("id")]
             full_infos = await self.api.async_get_device_states(device_ids)
 
             device_states: dict[str, Any] = {}
+            device_function_ids: dict[str, dict[int, int]] = {}
             for device in devices:
                 device_id = device.get("id")
                 if not device_id:
@@ -67,11 +70,16 @@ class DaichiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     continue
 
                 full_info = full_infos.get(device_id)
-                if full_info:
-                    device_states[str(device_id)] = {**device, **full_info}
-                else:
-                    device_states[str(device_id)] = device
+                raw_data = {**device, **full_info} if full_info else device
+                normalized_data, function_ids = normalize_device_functions(raw_data)
+                device_key = str(device_id)
+                device_states[device_key] = normalized_data
+                if not full_info and not raw_data.get("pult"):
+                    function_ids = self._device_function_ids.get(device_key, {})
+                if function_ids:
+                    device_function_ids[device_key] = function_ids
 
+            self._device_function_ids = device_function_ids
             return device_states
         except InvalidAuth as err:
             raise ConfigEntryAuthFailed("Authentication failed") from err
@@ -94,11 +102,13 @@ class DaichiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         Отправить команду устройству, обновить состояние и при необходимости повторить.
         Если после отправки состояние не совпадает с ожидаемым — повторяет запрос до max_retries раз.
         """
+        function_ids = self._device_function_ids.get(str(device_id), {})
+        cloud_function_id = function_ids.get(function_id, function_id)
         last_error: Exception | None = None
         for attempt in range(max_retries + 1):
             try:
                 await self.api.async_control_device(
-                    device_id, function_id, value, parameters
+                    device_id, cloud_function_id, value, parameters
                 )
             except Exception as err:
                 last_error = err

@@ -60,6 +60,9 @@ def _detect_fan_speed_range(device_data: dict[str, Any]) -> int:
         for func in section.get("functions", []):
             if func.get("id") == FUNCTION_ID_FAN_SPEED:
                 max_val = func.get("maxValue") or func.get("max")
+                value_range = (func.get("state") or {}).get("valueRange")
+                if max_val is None and isinstance(value_range, list) and value_range:
+                    max_val = value_range[-1]
                 if max_val is not None:
                     try:
                         return int(max_val)
@@ -193,15 +196,14 @@ class DaichiClimateEntity(DaichiEntity, ClimateEntity):
 
         pult = dd.get("pult", [])
         for section in pult:
-            if section.get("title") == "Temperature":
-                for func in section.get("functions", []):
-                    if func.get("id") == FUNCTION_ID_TEMPERATURE:
-                        val = func.get("state", {}).get("value")
-                        if val is not None:
-                            try:
-                                return float(val)
-                            except (ValueError, TypeError):
-                                pass
+            for func in section.get("functions", []):
+                if func.get("id") == FUNCTION_ID_TEMPERATURE:
+                    val = func.get("state", {}).get("value")
+                    if val is not None:
+                        try:
+                            return float(val)
+                        except (ValueError, TypeError):
+                            pass
 
         return None
 
